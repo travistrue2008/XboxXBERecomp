@@ -539,8 +539,14 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__)
         // the main thread is the only one AppKit lets pump events, controllers' included
         auto handle = [](const SDL_Event& ev) {
-            if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED)
+            if (ev.type == SDL_EVENT_JOYSTICK_ADDED || ev.type == SDL_EVENT_JOYSTICK_REMOVED)
+                LOGI("input: SDL joystick %s, id %u", ev.type == SDL_EVENT_JOYSTICK_ADDED ? "added" : "removed",
+                     unsigned(ev.jdevice.which));
+            if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                LOGI("input: SDL gamepad %s, id %u", ev.type == SDL_EVENT_GAMEPAD_ADDED ? "added" : "removed",
+                     unsigned(ev.gdevice.which));
                 input::DeviceEvent(ev.type, uint32_t(ev.gdevice.which));
+            }
             return app::HandleEvent(ev);
         };
         if (SDL_WaitEventTimeout(&e, 16)) {
