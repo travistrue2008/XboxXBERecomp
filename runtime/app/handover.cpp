@@ -73,6 +73,10 @@ bool StartHandover() {
     g_handing = g_ready != nullptr;
     if (g_handing) LOGI("handover: the previous instance waits for the first frames");
     return g_handing;
+#elif defined(__APPLE__)
+    // kernel::Relaunch never starts a second instance on Apple (tvOS cannot, and this title's only
+    // launch target, XDemos.xbe, is no recompiled image), so no previous instance is ever waiting.
+    return false;
 #else
     // Connect to the peer the previous instance left listening. No peer
     // (ECONNREFUSED / no listener at our name) is the ordinary first

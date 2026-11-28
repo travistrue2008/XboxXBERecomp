@@ -21,9 +21,16 @@
 #include <thread>
 
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>  // <ucontext.h> is the deprecated routines' header and refuses without _XOPEN_SOURCE
+#else
 #include <ucontext.h>
+#endif
 
 #include "app/app.h"
+#if defined(__APPLE__)
+#include "app/apple_host.h"
+#endif
 #include "app/platform.h"
 #include "common/input_kbm.h"  // kbm::NoteMouse (D11 mouse cache)
 #include "core/input.h"
@@ -128,7 +135,13 @@ void CrashHandler(int sig, siginfo_t* info, void* uc) {
         if (p >= base && p < base + (size_t{1} << 32))
             LOGE("fault at guest address %08X (host %p)", uint32_t(p - base), at);
     }
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (uc) LOGE("host faulting instruction %p", reinterpret_cast<void*>(uintptr_t(reinterpret_cast<ucontext_t*>(uc)->uc_mcontext->__ss.__pc)));
+#elif defined(__APPLE__)
+    if (uc) LOGE("host faulting instruction %p", reinterpret_cast<void*>(uintptr_t(reinterpret_cast<ucontext_t*>(uc)->uc_mcontext->__ss.__rip)));
+#else
     if (uc) LOGE("host faulting instruction %p", reinterpret_cast<void*>(uintptr_t(reinterpret_cast<ucontext_t*>(uc)->uc_mcontext.gregs[REG_RIP])));
+#endif
     if (kernel::Thread* t = kernel::Current(); t && t->ctx) {
         LOGE("signal %d on guest thread %X", sig, t->id);
         kernel::LogGuestStack(*t->ctx, 256);
@@ -281,10 +294,16 @@ bool HandleEvent(const SDL_Event& e) {  // window thread; true: quit
 }  // namespace
 
 std::filesystem::path ExeDir() {
+#if defined(__APPLE__)
+    std::string self = apple::ExePath();
+    if (self.empty()) return std::filesystem::current_path();
+    return std::filesystem::path(self).parent_path();
+#else
     char self[4096] = {};
     ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
     if (n <= 0) return std::filesystem::current_path();
     return std::filesystem::path(std::string(self, size_t(n))).parent_path();
+#endif
 }
 
 int Instance() {
@@ -501,11 +520,25 @@ int main(int argc, char** argv) {
     bool quit = false;
     while (!quit) {
         SDL_Event e;
+#if defined(__APPLE__)
+        // the main thread is the only one AppKit lets pump events, controllers' included
+        auto handle = [](const SDL_Event& ev) {
+            if (ev.type == SDL_EVENT_GAMEPAD_ADDED || ev.type == SDL_EVENT_GAMEPAD_REMOVED)
+                input::DeviceEvent(ev.type, uint32_t(ev.gdevice.which));
+            return app::HandleEvent(ev);
+        };
+        if (SDL_WaitEventTimeout(&e, 16)) {
+            if (handle(e)) quit = true;
+            while (!quit && SDL_PollEvent(&e))
+                if (handle(e)) quit = true;
+        }
+#else
         if (SDL_WaitEventTimeout(&e, 16)) {
             if (app::HandleEvent(e)) quit = true;
             while (!quit && SDL_PollEvent(&e))
                 if (app::HandleEvent(e)) quit = true;
         }
+#endif
         app::CacheMouseState();  // D11: sample SDL mouse state here, on the window thread
         app::TryInitImGuiVulkan();
     }

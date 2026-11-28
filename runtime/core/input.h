@@ -15,5 +15,11 @@ void Init();  // window thread, before boot
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);
 void Rumble(int port, uint16_t left, uint16_t right);
+#if defined(__APPLE__)
+// window thread: a controller plugged in or unplugged (SDL_EVENT_GAMEPAD_ADDED / _REMOVED and its id).
+// Apple pumps events on the main thread alone, so the window loop forwards these instead of Poll
+// taking them from the queue as it does elsewhere.
+void DeviceEvent(uint32_t type, uint32_t which);
+#endif
 
 }  // namespace input

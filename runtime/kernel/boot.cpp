@@ -220,6 +220,12 @@ void Relaunch(const char* exe) {
         LOGE("relaunch: cannot start %s.exe (%lu)", exe, GetLastError());
     }
     std::_Exit(0);
+#elif defined(__APPLE__)
+    // No second process on Apple: tvOS forbids starting one, and macOS follows it so both behave alike.
+    // Unreached by this title (its only launch target is XDemos.xbe, which has no recompiled executable).
+    LOGW("relaunch: starting %s is not supported on this platform; exiting", exe);
+    logx::Flush();
+    std::_Exit(0);
 #else
     char self[4096] = {};
     ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);

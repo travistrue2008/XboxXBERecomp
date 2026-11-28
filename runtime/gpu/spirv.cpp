@@ -201,7 +201,9 @@ bool CompileGlslang(const std::string& hlsl, const char* entry, bool fragment, s
     shader.setEnvInput(glslang::EShSourceHlsl, stage, glslang::EShClientVulkan, 120);
     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_2);
     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_5);
+#if !defined(__APPLE__)
     shader.setEnvTargetHlslFunctionality1();
+#endif  // Apple: its decorations need VK_GOOGLE_hlsl_functionality1, which MoltenVK does not enable here
     shader.setHlslIoMapping(true);
     // HLSL register numbers become bindings, shifted into the layout of the header comment
     shader.setShiftBinding(glslang::EResUbo, 0);
@@ -220,6 +222,14 @@ bool CompileGlslang(const std::string& hlsl, const char* entry, bool fragment, s
         if (error) *error = std::string("glslang: ") + program.getInfoLog();
         return false;
     }
+#if defined(__APPLE__)
+    // the register shifts above are applied by the IO mapper, which glslang runs only when asked;
+    // without it t0/s0 stay at bindings 0 and collide with the cbuffers (Homebrew glslang 16.6)
+    if (!program.mapIO()) {
+        if (error) *error = std::string("glslang: mapIO failed: ") + program.getInfoLog();
+        return false;
+    }
+#endif
     glslang::SpvOptions options;
     options.generateDebugInfo = false;
     options.optimizeSize = false;

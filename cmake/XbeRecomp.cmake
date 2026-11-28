@@ -159,6 +159,13 @@ set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INC
 # Expects assets/<xbe> and the config's out = "generated/<game_dir>". At run time the game may be a disc image instead.
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
+    set(XBE_RECOMP_OVERRIDES "")
+    if(APPLE)
+    # arm64 code differs from the x86 targets' (memory ordering), so it is generated into this build's
+    # own folder rather than the shared generated/ tree the Windows and Linux builds read
+    set(GEN ${CMAKE_CURRENT_BINARY_DIR}/generated/${game_dir})
+    set(XBE_RECOMP_OVERRIDES ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe} ${GEN})
+    endif()
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
     math(EXPR last "${partitions} - 1")
     foreach(i RANGE ${last})
@@ -168,7 +175,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     add_custom_command(
         OUTPUT ${GEN}/codegen.stamp
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h
-        COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
+        COMMAND xbe_recomp config/${config} ${XBE_RECOMP_OVERRIDES} --xdk ${XBE_SDK_DIR}/xdk
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
         DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}

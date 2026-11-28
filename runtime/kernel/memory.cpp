@@ -11,6 +11,10 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>  // vm_remap: the second view of physical memory
+#include <sys/mman.h>
+#include <unistd.h>
 #else
 #include <sys/mman.h>
 #include <unistd.h>  // ftruncate, on the memfd the 4 GiB guest space is mapped from
@@ -28,6 +32,14 @@ static bool InPhysical(uint32_t va) {
     return (va >= kContiguousBase && va < kContiguousBase + kPhysicalSize) ||
            (va >= kWriteCombineBase && va < kWriteCombineBase + kPhysicalSize);
 }
+
+#if defined(__APPLE__)
+// the host's page size: 16 KB on Apple Silicon, where it is larger than the guest's 4 KB kPage
+static uint64_t HostPage() {
+    static const uint64_t size = uint64_t(getpagesize());
+    return size;
+}
+#endif
 
 bool Init() {
     const uint64_t size = 1ull << 32;
@@ -54,6 +66,30 @@ bool Init() {
         for (auto& c : cuts) VirtualFree(b + c[0], 0, MEM_RELEASE);
         UnmapViewOfFile(b + kContiguousBase);
         UnmapViewOfFile(b + kWriteCombineBase);
+    }
+#elif defined(__APPLE__)
+    // Darwin has no memfd: physical memory is one anonymous shared mapping at the contiguous window,
+    // and vm_remap (copy false) maps the same pages again at the write-combined window. Both windows
+    // sit on 16 KB host page boundaries. A fixed hint keeps crash logs comparable, as on Windows; on
+    // arm64 0x100000000 holds the executable, so the first hint is the next 4 GB up.
+    for (uint64_t hint : {0x200000000ull, 0x300000000ull, 0ull}) {
+        void* p = mmap(reinterpret_cast<void*>(hint), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) continue;
+        uint8_t* b = static_cast<uint8_t*>(p);
+        bool ok = mmap(b + kContiguousBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) ==
+                  b + kContiguousBase;
+        if (ok) {
+            vm_address_t wc = vm_address_t(b + kWriteCombineBase);
+            vm_prot_t cur = 0, max = 0;
+            ok = vm_remap(mach_task_self(), &wc, kPhysicalSize, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                          vm_address_t(b + kContiguousBase), FALSE, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS &&
+                 wc == vm_address_t(b + kWriteCombineBase);
+        }
+        if (ok) {
+            g_base = b;
+            break;
+        }
+        munmap(p, size);
     }
 #else
     void* p = mmap(reinterpret_cast<void*>(0x100000000ull), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -85,6 +121,15 @@ bool Commit(uint32_t va, uint32_t size) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
+#elif defined(__APPLE__)
+    // Apple Silicon host pages are 16 KB, guest pages 4 KB: protection changes cover whole host pages,
+    // so a commit opens the host pages around it. The per-guest-page map below stays exact.
+    const uint64_t hp = HostPage();
+    const uint64_t hfirst = first & ~(hp - 1), hend = (end + hp - 1) & ~(hp - 1);
+    if (mprotect(g_base + hfirst, size_t(hend - hfirst), PROT_READ | PROT_WRITE)) {
+        LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
+        return false;
+    }
 #else
     if (mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
@@ -100,7 +145,24 @@ void Decommit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-#ifdef _WIN32
+#if defined(__APPLE__)
+    // A host page (16 KB) is released only once none of its four guest pages is still committed: it is
+    // replaced with a fresh no-access mapping, which also makes a later commit read zeros as the console
+    // does. A guest page decommitted inside a host page that stays open is zeroed in place instead.
+    for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
+    const uint64_t hp = HostPage();
+    for (uint64_t h = first & ~(hp - 1); h < end; h += hp) {
+        bool in_use = false;
+        for (uint64_t g = h; g < h + hp; g += kPage) in_use |= g_committed[size_t(g >> 12)] != 0;
+        if (!in_use) {
+            mmap(g_base + h, size_t(hp), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+            continue;
+        }
+        for (uint64_t g = std::max<uint64_t>(h, first); g < std::min<uint64_t>(h + hp, end); g += kPage)
+            std::memset(g_base + g, 0, kPage);
+    }
+    return;
+#elif defined(_WIN32)
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
 #else
     madvise(g_base + first, size_t(end - first), MADV_DONTNEED);

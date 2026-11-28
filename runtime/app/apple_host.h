@@ -1,0 +1,51 @@
+#pragma once
+// Apple (macOS, later tvOS) stand-ins for what the Linux build reads from /proc: this process's
+// own executable and its argument vector. Darwin has no /proc; dyld and the C runtime hold both.
+// Included only under __APPLE__, so the Windows and Linux builds never see it.
+#if defined(__APPLE__)
+#include <crt_externs.h>    // _NSGetArgc, _NSGetArgv
+#include <mach-o/dyld.h>    // _NSGetExecutablePath
+#include <sys/sysctl.h>
+
+#include <climits>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace apple {
+
+// The running executable, symlinks resolved (what readlink("/proc/self/exe") gives on Linux).
+// Inside an .app this is <bundle>/Contents/MacOS/<name>. Empty if dyld cannot say.
+inline std::string ExePath() {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string raw(size, '\0');
+    if (_NSGetExecutablePath(raw.data(), &size) != 0) return {};
+    raw.resize(std::char_traits<char>::length(raw.c_str()));
+    char resolved[PATH_MAX];
+    return realpath(raw.c_str(), resolved) ? std::string(resolved) : raw;
+}
+
+// The process's argv (the counterpart of /proc/self/cmdline split at its NULs).
+inline std::vector<std::string> Args() {
+    std::vector<std::string> out;
+    int argc = *_NSGetArgc();
+    char** argv = *_NSGetArgv();
+    for (int i = 0; i < argc; i++)
+        if (argv[i]) out.emplace_back(argv[i]);
+    return out;
+}
+
+// A sysctl string such as "machdep.cpu.brand_string" or "kern.osproductversion"; empty if absent.
+inline std::string Sysctl(const char* name) {
+    size_t size = 0;
+    if (sysctlbyname(name, nullptr, &size, nullptr, 0) != 0 || !size) return {};
+    std::string s(size, '\0');
+    if (sysctlbyname(name, s.data(), &size, nullptr, 0) != 0) return {};
+    s.resize(std::char_traits<char>::length(s.c_str()));
+    return s;
+}
+
+}  // namespace apple
+#endif  // __APPLE__

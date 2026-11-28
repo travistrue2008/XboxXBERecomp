@@ -26,6 +26,9 @@
 #include <thread>
 #include <vector>
 
+#if defined(__APPLE__)
+#include "app/apple_host.h"
+#endif
 #include "app/app.h"
 #if !defined(_WIN32)
 #include "app/image_decode.h"
@@ -114,6 +117,11 @@ std::string Narrow(const wchar_t* wide) {
 // The --relaunched rule, as GetCommandLineW serves it on Windows:
 // /proc/self/cmdline is the same command line, NUL-separated.
 bool Relaunched() {
+#if defined(__APPLE__)
+    for (const std::string& a : apple::Args())
+        if (a.find("--relaunched") != std::string::npos) return true;
+    return false;
+#else
     FILE* f = std::fopen("/proc/self/cmdline", "rb");
     if (!f) return false;
     std::string cmd;
@@ -122,6 +130,7 @@ bool Relaunched() {
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) cmd.append(buf, n);
     std::fclose(f);
     return cmd.find("--relaunched") != std::string::npos;
+#endif
 }
 
 void DestroySplashObjects() {

@@ -40,6 +40,11 @@ void RemovePad(SDL_JoystickID id) {
 
 // once a millisecond at most, however many ports and threads read
 void UpdatePads() {
+#if defined(__APPLE__)
+    // AppKit takes events on the main thread only: there the window loop pumps them and hands
+    // controller arrivals and departures to DeviceEvent below, so a guest thread never pumps.
+    return;
+#endif
     static uint64_t last = 0;
     uint64_t now = SDL_GetTicks();
     if (!g_sdl || now == last) return;
@@ -77,6 +82,15 @@ void Init() {
         SDL_free(ids);
     }
 }
+
+#if defined(__APPLE__)
+void DeviceEvent(uint32_t type, uint32_t which) {
+    std::lock_guard lock(g_lock);
+    if (!g_sdl) return;
+    if (type == SDL_EVENT_GAMEPAD_ADDED) AddPad(SDL_JoystickID(which));
+    else if (type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(SDL_JoystickID(which));
+}
+#endif
 
 Pad Poll(int port) {
     Pad p;

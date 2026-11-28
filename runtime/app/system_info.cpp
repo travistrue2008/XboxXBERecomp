@@ -8,6 +8,11 @@
 #endif
 #include <windows.h>
 #include <intrin.h>
+#elif defined(__APPLE__)
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#include "app/apple_host.h"
 #else
 #include <cpuid.h>
 #include <sys/utsname.h>
@@ -84,6 +89,32 @@ std::string CpuName() {
     s.erase(s.find_last_not_of(' ') + 1);
     return s;
 }
+
+#elif defined(__APPLE__)
+
+// "macOS 26.1 (build 25B78, kernel 25.1.0 arm64)": the product version and build sysctl reports,
+// with the Darwin kernel behind it, the counterpart of the Linux distribution name plus kernel.
+std::string OsVersion() {
+    utsname u{};
+    std::string version = apple::Sysctl("kern.osproductversion");
+    std::string build = apple::Sysctl("kern.osversion");
+    std::string out = "macOS " + (version.empty() ? std::string("(version unknown)") : version) + " (";
+    if (!build.empty()) out += "build " + build + ", ";
+    if (uname(&u) == 0) out += std::string("kernel ") + u.release + " " + u.machine;
+    else out += "uname failed";
+    return out + ")";
+}
+
+// The chip's own name, as the brand string is on x86 ("Apple M5 Pro").
+std::string CpuName() {
+    std::string s = apple::Sysctl("machdep.cpu.brand_string");
+    return s.empty() ? "unknown" : s;
+}
+
+std::string ExePath() { return apple::ExePath(); }
+
+// Apple has one display stack; the Vulkan backend names the Metal device (via MoltenVK) when it starts.
+std::string DisplayStack() { return "Cocoa (Vulkan over MoltenVK on Metal)"; }
 
 #else
 
@@ -173,7 +204,11 @@ void LogSystem() {
     LOGR("Path: %s", ExeDir().string().c_str());
     std::string exe = ExePath();
     if (exe.empty()) {
+#if defined(__APPLE__)
+        LOGR("Exe: the executable path could not be read");
+#else
         LOGR("Exe: /proc/self/exe could not be read");
+#endif
     } else {
         std::error_code ec;
         uintmax_t size = std::filesystem::file_size(exe, ec);
