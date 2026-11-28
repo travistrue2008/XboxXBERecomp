@@ -60,13 +60,26 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
         LOGW("splash: %s: implausible file size %lld", where.c_str(), (long long)size);
         return false;
     }
-    size_t file_bytes = size_t(size);
-    std::vector<uint8_t> file(file_bytes);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
     in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(file.data()), size)) {
+    if (!in.read(reinterpret_cast<char*>(bytes.data()), size)) {
         LOGW("splash: %s could not be read", where.c_str());
         return false;
     }
+    return DecodePng(bytes.data(), bytes.size(), where.c_str(), rgba, width, height);
+}
+
+bool DecodePng(const uint8_t* data, size_t size, const char* name, std::vector<uint8_t>& rgba, uint32_t& width,
+               uint32_t& height) {
+    rgba.clear();
+    width = height = 0;
+    const std::string where = name;
+    if (size < 8 || uint64_t(size) > kMaxFileBytes) {
+        LOGW("splash: %s: implausible file size %llu", where.c_str(), (unsigned long long)size);
+        return false;
+    }
+    size_t file_bytes = size;
+    std::vector<uint8_t> file(data, data + size);
 
     static constexpr uint8_t kSignature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     if (std::memcmp(file.data(), kSignature, 8) != 0) {

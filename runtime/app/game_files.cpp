@@ -95,9 +95,18 @@ std::string WideToUtf8(const wchar_t* wide) {
     return out;
 }
 
+fs::path FindXbe(const fs::path& assets);
+
 // assets beside the exe or in any folder above it (the build output)
 fs::path FindAssets() {
     auto dir = ExeDir();
+#if defined(__APPLE__)
+    // a game bundled into the .app (XBE_BUNDLE_ASSETS) comes first: the walk below would otherwise find
+    // whatever assets folder sits above the bundle, such as the source tree's when it is built there
+    // (macOS: <app>/Contents/Resources/assets; tvOS's flat bundle: <app>/assets)
+    const fs::path bundled = dir.filename() == "MacOS" ? dir.parent_path() / "Resources" / "assets" : dir / "assets";
+    if (std::error_code ec; fs::is_directory(bundled, ec) && !FindXbe(bundled).empty()) return bundled;
+#endif
     for (int i = 0; i < 6; i++) {
         std::error_code ec;
         if (fs::is_directory(dir / "assets", ec)) return dir / "assets";

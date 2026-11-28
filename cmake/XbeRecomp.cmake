@@ -124,6 +124,20 @@ if(APPLE)
 option(XBE_APPLE_APP "macOS: build a self-contained, signed .app bundle" OFF)
 set(XBE_APPLE_BUNDLE_ID "" CACHE STRING "macOS: the bundle identifier (empty: org.xbe-recomp.<target>)")
 set(XBE_APPLE_SIGN_IDENTITY "-" CACHE STRING "macOS: codesign identity for the .app (-: ad hoc)")
+# XBE_BUNDLE_ASSETS: the game's files go inside the .app (Contents/Resources/assets), so it runs with nothing
+# beside it. XBE_BUNDLE_EXCLUDE names top-level entries of the game folder to leave out (a game's unreachable
+# extras); host artefacts (logs, caches, settings, the hard disk) are always left out.
+option(XBE_BUNDLE_ASSETS "Apple .app: copy the game files into the bundle" OFF)
+set(XBE_BUNDLE_EXCLUDE "" CACHE STRING "Apple .app: top-level entries of the game folder not to bundle")
+# arm64 code is generated per build directory unless this names a folder the Apple builds share (one
+# xbe_recomp run for the macOS and tvOS builds of the same game)
+set(XBE_GENERATED_DIR "" CACHE PATH "Apple: folder for the generated code (empty: <build>/generated)")
+# Signing beyond ad hoc: a provisioning profile embedded in the bundle and the entitlements to sign with. tvOS
+# needs both on a device (the guest space needs Extended Virtual Addressing); macOS needs neither.
+set(XBE_APPLE_PROFILE "" CACHE FILEPATH "Apple .app: provisioning profile to embed (empty: none)")
+set(XBE_APPLE_ENTITLEMENTS "" CACHE FILEPATH "Apple .app: entitlements plist to sign with (empty: none)")
+# tvOS: the asset catalog (.xcassets) holding the layered App Icon and Top Shelf images, compiled by actool
+set(XBE_APPLE_ASSET_CATALOG "" CACHE PATH "tvOS .app: asset catalog with the App Icon & Top Shelf Image brand assets")
 endif()
 if(APPLE AND XBE_APPLE_APP)
     find_library(XBE_MOLTENVK NAMES libMoltenVK.a HINTS /opt/homebrew/lib /usr/local/lib)
@@ -143,7 +157,12 @@ if(APPLE AND XBE_APPLE_APP)
                 message(FATAL_ERROR "glslang ${XBE_GLSLANG_TAG}: clone failed")
             endif()
         endif()
-        execute_process(COMMAND ${CMAKE_COMMAND} -S ${XBE_GLSLANG_DIR}/src -B ${XBE_GLSLANG_DIR}/build -G Ninja
+        # a cross build (tvOS) builds glslang for the same target
+        set(glslang_cross "")
+        if(CMAKE_CROSSCOMPILING)
+            set(glslang_cross -DCMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME} -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT})
+        endif()
+        execute_process(COMMAND ${CMAKE_COMMAND} -S ${XBE_GLSLANG_DIR}/src -B ${XBE_GLSLANG_DIR}/build -G Ninja ${glslang_cross}
                                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
                                 -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
                                 -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
@@ -202,17 +221,41 @@ endif()
 # SDL's headers go to the input code alone (it is linked LINK_ONLY), so the generated sources' compile line stays the same
 set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
 
+# The game files the build reads the xbe from (empty: assets/ beside the game's CMakeLists.txt). A build script
+# may point this at a freshly extracted disc instead of the assets folder.
+set(XBE_ASSETS_DIR "" CACHE PATH "folder holding the game's xbe (empty: <game>/assets)")
+
+# App icons, each off while empty. Apple: an .icns in the .app (XBE_APPLE_APP). Linux: a PNG built into the
+# executable and set as the window icon. Windows: an .ico as icon resource 1, which the window class loads.
+set(XBE_APPLE_ICON "" CACHE FILEPATH "Apple .app: the .icns icon (empty: none)")
+set(XBE_WINDOW_ICON_PNG "" CACHE FILEPATH "Linux: PNG built in as the window icon (empty: none)")
+set(XBE_WINDOWS_ICON "" CACHE FILEPATH "Windows: .ico compiled in as icon resource 1 (empty: none)")
+if(WIN32 AND XBE_WINDOWS_ICON)
+    enable_language(RC)
+endif()
+
 # One executable per recompiled image: its code from config/<config> (partitions as that config sets them),
 # the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and src/<game_dir> hooks only this image has.
 # Expects assets/<xbe> and the config's out = "generated/<game_dir>". At run time the game may be a disc image instead.
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
+    set(assets_dir ${CMAKE_CURRENT_SOURCE_DIR}/assets)
+    if(XBE_ASSETS_DIR)
+        get_filename_component(assets_dir ${XBE_ASSETS_DIR} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
+    set(xbe_file ${assets_dir}/${xbe})
     set(XBE_RECOMP_OVERRIDES "")
     if(APPLE)
     # arm64 code differs from the x86 targets' (memory ordering), so it is generated into this build's
-    # own folder rather than the shared generated/ tree the Windows and Linux builds read
+    # own folder (or XBE_GENERATED_DIR) rather than the shared generated/ tree the Windows and Linux builds read
     set(GEN ${CMAKE_CURRENT_BINARY_DIR}/generated/${game_dir})
-    set(XBE_RECOMP_OVERRIDES ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe} ${GEN})
+    if(XBE_GENERATED_DIR)
+        get_filename_component(gen_root ${XBE_GENERATED_DIR} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        set(GEN ${gen_root}/${game_dir})
+    endif()
+    set(XBE_RECOMP_OVERRIDES ${xbe_file} ${GEN})
+    elseif(XBE_ASSETS_DIR)
+    set(XBE_RECOMP_OVERRIDES ${xbe_file} ${GEN})
     endif()
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
     math(EXPR last "${partitions} - 1")
@@ -225,7 +268,7 @@ function(add_xbe_image target xbe config partitions game_dir)
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h
         COMMAND xbe_recomp config/${config} ${XBE_RECOMP_OVERRIDES} --xdk ${XBE_SDK_DIR}/xdk
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        DEPENDS xbe_recomp ${configs} ${xbe_file}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Recompiling ${xbe}"
         VERBATIM)
@@ -234,15 +277,40 @@ function(add_xbe_image target xbe config partitions game_dir)
         COMPILE_OPTIONS "-O2;-fno-strict-aliasing;-Wno-unused-label;-Wno-parentheses-equality;-Wno-unused-variable")
     file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
     # the xbe's SHA-1: the executable checks the game it finds is the release it was made from
-    set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${xbe_file})
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
+    set(XBE_ICON_SOURCES "")
+    if(WIN32 AND XBE_WINDOWS_ICON)
+        get_filename_component(ico ${XBE_WINDOWS_ICON} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.rc CONTENT "1 ICON \"${ico}\"\n")
+        set(XBE_ICON_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.rc)
+    elseif(NOT WIN32)
+        # kWindowIcon: the PNG's bytes (main_sdl.cpp sets them as the window icon), empty without one
+        set(icon_bytes "0")
+        set(icon_size 0)
+        if(XBE_WINDOW_ICON_PNG)
+            get_filename_component(png ${XBE_WINDOW_ICON_PNG} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${png})
+            file(READ ${png} hex HEX)
+            string(LENGTH "${hex}" hex_len)
+            math(EXPR icon_size "${hex_len} / 2")
+            string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," icon_bytes "${hex}")
+        endif()
+        file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.cpp CONTENT
+             "extern const unsigned char kWindowIcon[] = {${icon_bytes}};\nextern const unsigned kWindowIconSize = ${icon_size};\n")
+        set(XBE_ICON_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.cpp)
+    endif()
+    if(APPLE AND XBE_APPLE_APP AND XBE_APPLE_ICON AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")  # tvOS: the asset catalog
+        get_filename_component(icns ${XBE_APPLE_ICON} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        set_source_files_properties(${icns} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        list(APPEND XBE_ICON_SOURCES ${icns})
+    endif()
     if(WIN32)
-    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH} ${XBE_ICON_SOURCES})
     else()
-    add_executable(${target} ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    add_executable(${target} ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH} ${XBE_ICON_SOURCES})
     endif()
     add_dependencies(${target} recompile_${target})
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
@@ -256,21 +324,75 @@ function(add_xbe_image target xbe config partitions game_dir)
     # DXC is dlopen'd by gpu/spirv.cpp and so is never linked, only included.
     if(APPLE AND XBE_APPLE_APP)
     # MoltenVK in place of the loader: the Vulkan entry points resolve to it directly
+    if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        set(apple_frameworks "-framework UIKit" "-framework GameController" "-framework AVFoundation"
+            "-framework AudioToolbox" "-framework CoreAudio" "-framework CoreHaptics")
+        set(apple_plist ${XBE_SDK_DIR}/cmake/AppleTVInfo.plist.in)
+        # read by the plist template when CMake writes the bundle's Info.plist (at generate time, so directory scope)
+        if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+            set(XBE_APPLE_PLATFORM AppleTVSimulator PARENT_SCOPE)
+        else()
+            set(XBE_APPLE_PLATFORM AppleTVOS PARENT_SCOPE)
+        endif()
+        set(XBE_APPLE_DISPLAY_NAME "${target}" PARENT_SCOPE)
+        set(apple_assets_dest "$<TARGET_BUNDLE_DIR:${target}>/assets")  # tvOS bundles are flat
+    else()
+        set(apple_frameworks "-framework IOKit" "-framework AppKit")
+        set(apple_plist ${XBE_SDK_DIR}/cmake/AppleInfo.plist.in)
+        set(apple_assets_dest "$<TARGET_BUNDLE_CONTENT_DIR:${target}>/Resources/assets")
+    endif()
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static Vulkan::Headers ${XBE_MOLTENVK}
         ${XBE_GLSLANG_STATIC} ZLIB::ZLIB pthread dl
-        "-framework Metal" "-framework IOSurface" "-framework QuartzCore" "-framework IOKit" "-framework Foundation"
-        "-framework CoreGraphics" "-framework AppKit")
+        "-framework Metal" "-framework IOSurface" "-framework QuartzCore" "-framework Foundation"
+        "-framework CoreGraphics" ${apple_frameworks})
     set(bundle_id "${XBE_APPLE_BUNDLE_ID}")
     if(NOT bundle_id)
         set(bundle_id "org.xbe-recomp.${target}")
     endif()
     set_target_properties(${target} PROPERTIES MACOSX_BUNDLE TRUE
-        MACOSX_BUNDLE_INFO_PLIST ${XBE_SDK_DIR}/cmake/AppleInfo.plist.in
+        MACOSX_BUNDLE_INFO_PLIST ${apple_plist}
         MACOSX_BUNDLE_GUI_IDENTIFIER "${bundle_id}" MACOSX_BUNDLE_BUNDLE_NAME "${target}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0" MACOSX_BUNDLE_BUNDLE_VERSION "1")
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND codesign --force --sign "${XBE_APPLE_SIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:${target}>"
+    if(XBE_APPLE_ICON AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        get_filename_component(icns_name ${XBE_APPLE_ICON} NAME)
+        set_target_properties(${target} PROPERTIES MACOSX_BUNDLE_ICON_FILE ${icns_name})
+    endif()
+    # what goes into the bundle besides the executable, and the signature over all of it
+    set(finish "")
+    if(XBE_BUNDLE_ASSETS)
+        list(APPEND finish COMMAND ${XBE_SDK_DIR}/cmake/bundle_assets.sh ${assets_dir} "${apple_assets_dest}" ${XBE_BUNDLE_EXCLUDE})
+    endif()
+    if(XBE_APPLE_ASSET_CATALOG AND CMAKE_SYSTEM_NAME STREQUAL "tvOS")
+        get_filename_component(catalog ${XBE_APPLE_ASSET_CATALOG} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+        if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+            set(actool_platform appletvsimulator)
+        else()
+            set(actool_platform appletvos)
+        endif()
+        list(APPEND finish COMMAND xcrun actool ${catalog} --compile "$<TARGET_BUNDLE_DIR:${target}>"
+             --platform ${actool_platform} --minimum-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET} --target-device tv
+             --app-icon "App Icon & Top Shelf Image" --output-partial-info-plist ${CMAKE_CURRENT_BINARY_DIR}/${target}_assets.plist
+             --output-format human-readable-text --notices --warnings --errors)
+    endif()
+    if(XBE_APPLE_PROFILE)
+        list(APPEND finish COMMAND ${CMAKE_COMMAND} -E copy ${XBE_APPLE_PROFILE} "$<TARGET_BUNDLE_DIR:${target}>/embedded.mobileprovision")
+    endif()
+    set(sign_entitlements "")
+    if(XBE_APPLE_ENTITLEMENTS)
+        set(sign_entitlements --entitlements ${XBE_APPLE_ENTITLEMENTS})
+    endif()
+    list(APPEND finish COMMAND codesign --force --sign "${XBE_APPLE_SIGN_IDENTITY}" ${sign_entitlements} "$<TARGET_BUNDLE_DIR:${target}>")
+    if(XBE_BUNDLE_ASSETS OR XBE_APPLE_ASSET_CATALOG OR XBE_APPLE_PROFILE)
+    # Run on every build, not only when the executable relinks: the game files may have changed with nothing to
+    # recompile. The copy is an APFS clone, so the cost is the signature's hashing. Signing comes last: the
+    # signature seals the bundled files too.
+    add_custom_target(bundle_${target} ALL ${finish}
+        COMMENT "Bundling ${target}.app and signing it" VERBATIM)
+    add_dependencies(bundle_${target} ${target})
+    else()
+    add_custom_command(TARGET ${target} POST_BUILD ${finish}
         COMMENT "Signing ${target}.app" VERBATIM)
+    endif()
     else()
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static Vulkan::Vulkan
         ${XBE_SHADER_LIBS} ZLIB::ZLIB pthread dl)

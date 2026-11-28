@@ -6,6 +6,14 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_TV
+// tvOS starts an app through UIKit: SDL_main.h turns main() below into SDL_main, which SDL's own main calls
+// once UIApplicationMain is up. The window loop then runs inside UIKit's run loop, as on macOS.
+#include <SDL3/SDL_main.h>
+#endif
+#endif
 #include <vulkan/vulkan.h>
 
 #include <imgui.h>
@@ -31,6 +39,7 @@
 #if defined(__APPLE__)
 #include "app/apple_host.h"
 #endif
+#include "app/image_decode.h"
 #include "app/platform.h"
 #include "common/input_kbm.h"  // kbm::NoteMouse (D11 mouse cache)
 #include "core/input.h"
@@ -40,6 +49,10 @@
 #include "image_symbols.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
+
+// the window icon's PNG, built in by CMake (XBE_WINDOW_ICON_PNG); size 0 without one
+extern const unsigned char kWindowIcon[];
+extern const unsigned kWindowIconSize;
 
 namespace app {
 
@@ -479,6 +492,18 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_SetWindowPosition(app::g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#if !defined(__APPLE__)
+    // the window and taskbar icon (an Apple .app shows its bundle's icon instead)
+    if (kWindowIconSize) {
+        std::vector<uint8_t> px;
+        uint32_t w = 0, h = 0;
+        if (app::DecodePng(kWindowIcon, kWindowIconSize, "window icon", px, w, h))
+            if (SDL_Surface* icon = SDL_CreateSurfaceFrom(int(w), int(h), SDL_PIXELFORMAT_RGBA32, px.data(), int(w * 4))) {
+                SDL_SetWindowIcon(app::g_window, icon);
+                SDL_DestroySurface(icon);
+            }
+    }
+#endif
     app::CacheClientSize();
     app::g_focus = SDL_GetKeyboardFocus() == app::g_window;
     // HDR is honestly off on this platform, from the start.

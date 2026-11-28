@@ -3,6 +3,7 @@
 // own executable and its argument vector. Darwin has no /proc; dyld and the C runtime hold both.
 // Included only under __APPLE__, so the Windows and Linux builds never see it.
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
 #include <crt_externs.h>    // _NSGetArgc, _NSGetArgv
 #include <mach-o/dyld.h>    // _NSGetExecutablePath
 #include <sys/sysctl.h>
@@ -52,14 +53,23 @@ inline std::string Sysctl(const char* name) {
 // (the executable in <bundle>/Contents/MacOS) the bundle is signed and may be read-only, so writes go to
 // ~/Library/Application Support/<name> - the app's container under the sandbox, since HOME points there.
 // A bare executable (a build tree) keeps writing beside itself, as on Linux.
+//
+// tvOS: the app's own container (HOME), in Library/Caches. tvOS gives an app no other local storage it can
+// count on, and may empty Caches when space runs low - logs and the shader cache can be rebuilt, saves (the
+// hard disk) are the open question of docs/apple-port-plan.md phase 4.
 inline std::filesystem::path DataDir(const std::filesystem::path& exe_dir, const wchar_t* name) {
     namespace fs = std::filesystem;
+#if TARGET_OS_TV
+    const char* where = "Caches";
+#else
     if (exe_dir.filename() != "MacOS" || exe_dir.parent_path().filename() != "Contents") return exe_dir;
+    const char* where = "Application Support";
+#endif
     const char* home = std::getenv("HOME");
     if (!home || !*home) return exe_dir;
     std::string n;
     for (const wchar_t* c = name; c && *c; c++) n += char(*c < 0x80 ? *c : '_');
-    fs::path dir = fs::path(home) / "Library" / "Application Support" / (n.empty() ? std::string("XbeRecomp") : n);
+    fs::path dir = fs::path(home) / "Library" / where / (n.empty() ? std::string("XbeRecomp") : n);
     std::error_code ec;
     fs::create_directories(dir, ec);
     return ec ? exe_dir : dir;

@@ -4,6 +4,7 @@
 // in the non-Windows build, where splash.cpp links zlib for inflate.
 #if !defined(_WIN32)
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <vector>
@@ -16,6 +17,9 @@ namespace app {
 // non-interlaced only. Anything else is rejected with a logged reason and
 // false is returned (the caller then falls back to no splash).
 bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+// The same, from a PNG already in memory (an icon built into the executable); `name` labels the log lines.
+bool DecodePng(const uint8_t* data, size_t size, const char* name, std::vector<uint8_t>& rgba, uint32_t& width,
+               uint32_t& height);
 
 }  // namespace app
 

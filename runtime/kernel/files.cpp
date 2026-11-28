@@ -20,6 +20,17 @@ std::mutex g_links_lock;
 std::map<std::string, std::string> g_links;    // upper case "\??\D:" -> "\Device\CdRom0"
 std::map<std::string, fs::path> g_devices;     // upper case device -> host directory
 constexpr char kCdRom[] = "\\DEVICE\\CDROM0";
+// Apple: the game folder mounted as D: is read only, as the DVD it stands in for (and the disc image path below)
+// always are. There the folder usually sits inside the signed .app bundle, which a write would break. Empty
+// elsewhere: the Windows and Linux builds keep a writable folder.
+fs::path g_read_only_disc;
+
+// a host path inside the read-only D: folder
+bool OnReadOnlyDisc(const std::string& host) {
+    if (g_read_only_disc.empty() || host.empty()) return false;
+    fs::path rel = fs::path(host).lexically_relative(g_read_only_disc);
+    return !rel.empty() && *rel.begin() != "..";
+}
 
 std::string Upper(std::string s) {
     for (char& c : s) c = char(std::toupper(uint8_t(c)));
@@ -196,6 +207,9 @@ void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
     std::lock_guard<std::mutex> lock(g_links_lock);
     fs::path d = data_dir;
     g_devices[kCdRom] = game_dir;
+#if defined(__APPLE__)
+    g_read_only_disc = fs::path(game_dir).lexically_normal();
+#endif
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION1"] = d / "E";
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION2"] = d / "C";
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION3"] = d / "X";
@@ -341,6 +355,19 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     bool is_dir = exists && fs::is_directory(host, ec);
     bool want_dir = options & 1;
     uint32_t info = 1;  // FILE_OPENED
+    // the read-only D: folder answers as OpenOnDisc does: open existing files and folders, create nothing
+    const bool read_only = OnReadOnlyDisc(host);
+    if (read_only) {
+        if (!exists && (disposition == 1 || disposition == 4)) {
+            LOG_FIRST(200, "missing %s", name.c_str());
+            IoStatus(iosb, kObjectNameNotFound, 5);
+            return kObjectNameNotFound;
+        }
+        if (!exists || (disposition != 1 && disposition != 3)) {
+            IoStatus(iosb, kAccessDenied, 0);
+            return kAccessDenied;
+        }
+    }
     if (want_dir || is_dir) {
         if (!exists) {
             if (disposition == 1 || disposition == 4) {
@@ -408,6 +435,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         IoStatus(iosb, kObjectPathNotFound, 0);
         return kObjectPathNotFound;
     }
+    if (read_only) mode = "rb";
     FILE* fp = std::fopen(host.c_str(), mode);
     if (!fp && std::string(mode) == "r+b") fp = std::fopen(host.c_str(), "rb");  // read only media
     if (!fp) {
@@ -419,7 +447,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     f->host = host;
     f->xbox = Normalize(name);
     f->fp = fp;
-    f->delete_on_close = options & 0x1000;  // FILE_DELETE_ON_CLOSE
+    f->delete_on_close = !read_only && (options & 0x1000);  // FILE_DELETE_ON_CLOSE
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, info);
     LOG_FIRST(400, "open %s", name.c_str());
@@ -553,7 +581,8 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     uint32_t h = a[0], iosb = a[1], in = a[2], len = a[3], cls = a[4];
     auto f = FileFromHandle(h);
     if (!f) return kInvalidHandle;
-    if (f->entry && cls != 14 && cls != 4 && cls != 30) return kAccessDenied;
+    // the disc, image or read-only folder: only position, basic and mode, which change nothing on it
+    if ((f->entry || OnReadOnlyDisc(f->host)) && cls != 14 && cls != 4 && cls != 30) return kAccessDenied;
     std::error_code ec;
     switch (cls) {
         case 14:  // position
@@ -576,6 +605,7 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             std::string target = ReadAnsiString(in + 8);
             std::string host = ResolvePath(target, root);
             if (host.empty()) return kObjectPathNotFound;
+            if (OnReadOnlyDisc(f->host) || OnReadOnlyDisc(host)) return kAccessDenied;
             if (f->fp) std::fflush(f->fp);
             fs::rename(f->host, host, ec);
             if (ec) return kAccessDenied;
@@ -717,6 +747,7 @@ KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
 KERNEL_EXPORT(195, NtDeleteFile, 1) {
     std::string host = ResolvePath(ReadAnsiString(R32(a[0] + 4)), R32(a[0]));
     std::error_code ec;
+    if (OnReadOnlyDisc(host)) return kAccessDenied;
     if (host.empty() || !fs::remove(host, ec)) return kObjectNameNotFound;
     return kSuccess;
 }
