@@ -13,12 +13,59 @@ typedef uint64_t __attribute__((aligned(1), may_alias)) x86_u64u;
 typedef float __attribute__((aligned(1), may_alias)) x86_f32u;
 typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
+#if defined(__aarch64__) && !defined(XBE_GUEST_RELAXED)
+// x86 keeps every thread's loads and stores in program order for other threads to see (TSO); arm64 does
+// not, and the guest's threads are host threads. A title that hands data over with plain stores (a flag
+// written after the payload) could otherwise see the flag before the payload. Each guest access is
+// therefore an acquire load or a release store, which arm64 orders as x86 would: ldar/ldapr and stlr when
+// the address is aligned, a plain access with the matching fence when it is not (those instructions need
+// natural alignment). Locked instructions were atomic already. XBE_GUEST_RELAXED turns this off to measure it.
+template <class T>
+struct X86GuestRef {
+    static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8);
+    using U = std::conditional_t<sizeof(T) == 1, uint8_t,
+              std::conditional_t<sizeof(T) == 2, uint16_t, std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>>>;
+    uint8_t* p;
+    __attribute__((always_inline)) operator T() const {
+        U u;
+        if ((reinterpret_cast<uintptr_t>(p) & (sizeof(T) - 1)) == 0) {
+            u = __atomic_load_n(reinterpret_cast<U*>(p), __ATOMIC_ACQUIRE);
+        } else {
+            std::memcpy(&u, p, sizeof(T));
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        }
+        T v;
+        std::memcpy(&v, &u, sizeof(T));
+        return v;
+    }
+    __attribute__((always_inline)) const X86GuestRef& operator=(T v) const {
+        U u;
+        std::memcpy(&u, &v, sizeof(T));
+        if ((reinterpret_cast<uintptr_t>(p) & (sizeof(T) - 1)) == 0) {
+            __atomic_store_n(reinterpret_cast<U*>(p), u, __ATOMIC_RELEASE);
+        } else {
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            std::memcpy(p, &u, sizeof(T));
+        }
+        return *this;
+    }
+    // a guest-to-guest copy reads the source first, as the x86 instruction does
+    __attribute__((always_inline)) const X86GuestRef& operator=(const X86GuestRef& o) const { return *this = T(o); }
+};
+#define X86_MEM8(a) (X86GuestRef<uint8_t>{base + (uint32_t)(a)})
+#define X86_MEM16(a) (X86GuestRef<uint16_t>{base + (uint32_t)(a)})
+#define X86_MEM32(a) (X86GuestRef<uint32_t>{base + (uint32_t)(a)})
+#define X86_MEM64(a) (X86GuestRef<uint64_t>{base + (uint32_t)(a)})
+#define X86_MEMF32(a) (X86GuestRef<float>{base + (uint32_t)(a)})
+#define X86_MEMF64(a) (X86GuestRef<double>{base + (uint32_t)(a)})
+#else
 #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))
 #define X86_MEM16(a) (*(x86_u16u*)(base + (uint32_t)(a)))
 #define X86_MEM32(a) (*(x86_u32u*)(base + (uint32_t)(a)))
 #define X86_MEM64(a) (*(x86_u64u*)(base + (uint32_t)(a)))
 #define X86_MEMF32(a) (*(x86_f32u*)(base + (uint32_t)(a)))
 #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
+#endif
 #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
 
 #define X86_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
