@@ -499,6 +499,20 @@ std::string FfArg(uint32_t a, int stage, bool alpha) {
     return "(" + v + ")" + (alpha ? ".a" : ".rgb");
 }
 
+// Whether a D3DTOP reads its stage's texture: through an argument it uses that is D3DTA_TEXTURE, or implicitly through
+// the texture's alpha (BLENDTEXTUREALPHA, BLENDTEXTUREALPHAPM). An argument the op ignores does not count - COLORARG1
+// defaults to D3DTA_TEXTURE even for ops that never read it.
+bool FfReadsTexture(uint32_t op, uint32_t a1, uint32_t a2, uint32_t a0) {
+    auto tex = [](uint32_t a) { return (a & 0xF) == 2; };
+    switch (op) {
+        case 2: return tex(a1);
+        case 3: return tex(a2);
+        case 14: case 16: return true;
+        case 23: case 24: return tex(a0) || tex(a1) || tex(a2);
+        default: return op >= 4 && op <= 22 ? tex(a1) || tex(a2) : false;
+    }
+}
+
 // D3DTOP
 std::string FfOp(uint32_t op, const std::string& a1, const std::string& a2, const std::string& a0, int stage, bool alpha) {
     switch (op) {
@@ -875,6 +889,14 @@ std::string PixelHlsl(const PixelKey& k) {
             const char* dst = f[8] == 5 ? "tmp" : "cur";
             std::string rgb = FfOp(f[0], FfArg(f[1], i, false), FfArg(f[2], i, false), FfArg(f[3], i, false), i, false);
             std::string a = f[4] <= 1 ? std::string("cur.a") : FfOp(f[4], FfArg(f[5], i, true), FfArg(f[6], i, true), FfArg(f[7], i, true), i, true);
+            // A stage with no texture passes the current colour through wherever its op would read that texture. The
+            // white stand-in above is the identity for MODULATE, which this keeps, but not for an op blending by the
+            // texture's alpha: Rhythm's floor blends stage 1 toward an unbound reflection map (BLENDTEXTUREALPHA) and
+            // came out solid white, where the console leaves it as stage 0 drew it.
+            if (!t.shadow && !t.kind) {
+                if (FfReadsTexture(f[0], f[1], f[2], f[3])) rgb = "cur.rgb";
+                if (f[4] > 1 && FfReadsTexture(f[4], f[5], f[6], f[7])) a = "cur.a";
+            }
             body += F("{ float3 c3 = saturate(%s); float c1 = saturate(%s); %s = float4(c3, c1); }\n", rgb.c_str(), a.c_str(), dst);
         }
         body += "cur.rgb = saturate(cur.rgb + v1.rgb);\n";
