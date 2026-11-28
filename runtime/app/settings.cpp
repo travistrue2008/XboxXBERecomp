@@ -50,7 +50,11 @@ uint32_t ChosenAspect() {
     return 0;
 }
 
+#if defined(__APPLE__)
+std::filesystem::path File() { return DataDir() / kGame.settings; }
+#else
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
+#endif
 
 }  // namespace
 

@@ -306,6 +306,13 @@ std::filesystem::path ExeDir() {
 #endif
 }
 
+#if defined(__APPLE__)
+std::filesystem::path DataDir() {
+    static const std::filesystem::path dir = apple::DataDir(ExeDir(), kGame.name);
+    return dir;
+}
+#endif
+
 int Instance() {
     static const int n = [] {
         auto clamp = [](int v) { return std::max(0, std::min(8, v)); };
@@ -438,7 +445,11 @@ int main(int argc, char** argv) {
     bool relaunched = app::Relaunched();
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
+#if defined(__APPLE__)
+    logx::Init((app::DataDir() / "logs").string(), log, relaunched);
+#else
     logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+#endif
     app::Load();
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
@@ -511,7 +522,12 @@ int main(int argc, char** argv) {
         app::ApplyNow();
         SDL_ShowWindow(app::g_window);
     }
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
+#if defined(__APPLE__)
+    const std::filesystem::path hdd_dir = app::DataDir() / hdd;
+#else
+    const std::filesystem::path hdd_dir = app::ExeDir() / hdd;
+#endif
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), hdd_dir.string())) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, app::Narrow(app::kGame.short_title).c_str(),
                                  "The game failed to start, see the log in the logs folder.", app::g_window);
         return 1;

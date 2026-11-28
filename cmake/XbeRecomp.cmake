@@ -117,6 +117,54 @@ if(EXISTS ${XBE_SDK_DIR}/runtime/gpu/spirv.cpp)
 endif()
 list(REMOVE_DUPLICATES XBE_RUNTIME_SOURCES)
 find_package(Vulkan REQUIRED)
+if(APPLE)
+# XBE_APPLE_APP: a self-contained .app - MoltenVK and glslang linked statically, no Vulkan loader and no
+# Homebrew libraries at run time (tvOS allows nothing else). Off, the build links the Homebrew loader,
+# which keeps the validation layer (XBE_VK_DEBUG) available for development.
+option(XBE_APPLE_APP "macOS: build a self-contained, signed .app bundle" OFF)
+set(XBE_APPLE_BUNDLE_ID "" CACHE STRING "macOS: the bundle identifier (empty: org.xbe-recomp.<target>)")
+set(XBE_APPLE_SIGN_IDENTITY "-" CACHE STRING "macOS: codesign identity for the .app (-: ad hoc)")
+endif()
+if(APPLE AND XBE_APPLE_APP)
+    find_library(XBE_MOLTENVK NAMES libMoltenVK.a HINTS /opt/homebrew/lib /usr/local/lib)
+    if(NOT XBE_MOLTENVK)
+        message(FATAL_ERROR "XBE_APPLE_APP needs the static MoltenVK (libMoltenVK.a): brew install molten-vk, or set XBE_MOLTENVK")
+    endif()
+    # glslang with its HLSL front end, static, built once into this build tree (Homebrew ships it shared only)
+    set(XBE_GLSLANG_TAG 16.6.0)
+    set(XBE_GLSLANG_DIR ${CMAKE_BINARY_DIR}/glslang-${XBE_GLSLANG_TAG})
+    if(NOT EXISTS ${XBE_GLSLANG_DIR}/install/lib/libglslang.a)
+        message(STATUS "Building static glslang ${XBE_GLSLANG_TAG} for the .app")
+        if(NOT EXISTS ${XBE_GLSLANG_DIR}/src/CMakeLists.txt)
+            execute_process(COMMAND git clone --quiet --depth 1 --branch ${XBE_GLSLANG_TAG}
+                                    https://github.com/KhronosGroup/glslang.git ${XBE_GLSLANG_DIR}/src
+                            RESULT_VARIABLE rc)
+            if(rc)
+                message(FATAL_ERROR "glslang ${XBE_GLSLANG_TAG}: clone failed")
+            endif()
+        endif()
+        execute_process(COMMAND ${CMAKE_COMMAND} -S ${XBE_GLSLANG_DIR}/src -B ${XBE_GLSLANG_DIR}/build -G Ninja
+                                -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+                                -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+                                -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
+                                -DCMAKE_INSTALL_PREFIX=${XBE_GLSLANG_DIR}/install -DBUILD_SHARED_LIBS=OFF -DENABLE_HLSL=ON
+                                -DENABLE_OPT=OFF -DENABLE_GLSLANG_BINARIES=OFF -DGLSLANG_TESTS=OFF -DGLSLANG_ENABLE_INSTALL=ON
+                        RESULT_VARIABLE rc OUTPUT_QUIET)
+        if(NOT rc)
+            execute_process(COMMAND ${CMAKE_COMMAND} --build ${XBE_GLSLANG_DIR}/build --target install RESULT_VARIABLE rc OUTPUT_QUIET)
+        endif()
+        if(rc)
+            message(FATAL_ERROR "glslang ${XBE_GLSLANG_TAG}: build failed (see ${XBE_GLSLANG_DIR}/build)")
+        endif()
+    endif()
+    # the finds below take these as found; every static piece glslang installed is linked
+    set(XBE_GLSLANG ${XBE_GLSLANG_DIR}/install/lib/libglslang.a CACHE FILEPATH "" FORCE)
+    set(XBE_GLSLANG_RES ${XBE_GLSLANG_DIR}/install/lib/libglslang-default-resource-limits.a CACHE FILEPATH "" FORCE)
+    set(XBE_GLSLANG_INCLUDE ${XBE_GLSLANG_DIR}/install/include CACHE PATH "" FORCE)
+    file(GLOB XBE_GLSLANG_STATIC ${XBE_GLSLANG_DIR}/install/lib/*.a)
+    list(GET XBE_GLSLANG_STATIC 0 XBE_SPIRV_ANY)
+    set(XBE_SPIRV ${XBE_SPIRV_ANY} CACHE FILEPATH "" FORCE)  # glslang 16 folds SPIRV into libglslang
+endif()
 find_package(ZLIB REQUIRED)  # runtime/app/image_decode.cpp: the splash PNG decoder
 # Shader compilers for the Vulkan backend. runtime/gpu/spirv.cpp carries both paths and picks at run
 # time: DXC is dlopen'd (libdxcompiler.so), so it is never linked - it only needs XBE_HAVE_DXC and its
@@ -206,8 +254,27 @@ function(add_xbe_image target xbe config partitions game_dir)
     else()
     # SDL3 plain, not LINK_ONLY: the app layer (main_sdl, vulkan surface) needs its headers too.
     # DXC is dlopen'd by gpu/spirv.cpp and so is never linked, only included.
+    if(APPLE AND XBE_APPLE_APP)
+    # MoltenVK in place of the loader: the Vulkan entry points resolve to it directly
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static Vulkan::Headers ${XBE_MOLTENVK}
+        ${XBE_GLSLANG_STATIC} ZLIB::ZLIB pthread dl
+        "-framework Metal" "-framework IOSurface" "-framework QuartzCore" "-framework IOKit" "-framework Foundation"
+        "-framework CoreGraphics" "-framework AppKit")
+    set(bundle_id "${XBE_APPLE_BUNDLE_ID}")
+    if(NOT bundle_id)
+        set(bundle_id "org.xbe-recomp.${target}")
+    endif()
+    set_target_properties(${target} PROPERTIES MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST ${XBE_SDK_DIR}/cmake/AppleInfo.plist.in
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${bundle_id}" MACOSX_BUNDLE_BUNDLE_NAME "${target}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0" MACOSX_BUNDLE_BUNDLE_VERSION "1")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND codesign --force --sign "${XBE_APPLE_SIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:${target}>"
+        COMMENT "Signing ${target}.app" VERBATIM)
+    else()
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus SDL3::SDL3-static Vulkan::Vulkan
         ${XBE_SHADER_LIBS} ZLIB::ZLIB pthread dl)
+    endif()
     target_compile_definitions(${target} PRIVATE ${XBE_SHADER_DEFINES})
     target_include_directories(${target} SYSTEM PRIVATE ${XBE_SHADER_INCLUDES})
     endif()

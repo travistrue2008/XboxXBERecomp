@@ -922,7 +922,11 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
         std::snprintf(key, sizeof(key), "%04x-%04x-drv%u.%u.%u-%02x%02x%02x%02x", props.vendorID, props.deviceID,
                       VK_VERSION_MAJOR(props.driverVersion), VK_VERSION_MINOR(props.driverVersion), VK_VERSION_PATCH(props.driverVersion),
                       props.pipelineCacheUUID[0], props.pipelineCacheUUID[1], props.pipelineCacheUUID[2], props.pipelineCacheUUID[3]);
+#if defined(__APPLE__)
+        std::filesystem::path cacheDir = app::DataDir() / "shadercache";
+#else
         std::filesystem::path cacheDir = app::ExeDir() / "shadercache";
+#endif
         SetSpirvCacheDir(cacheDir, key);
         pipelineCacheFile_ = cacheDir / key / "pipeline.bin";
         std::vector<uint8_t> blob;
@@ -2297,7 +2301,11 @@ void VulkanBackend::PeriodicCapture(Target* front) {
     if (!every || diag::CaptureDir().empty() || !front) return;
     if (presents_ % every != 0) return;
     std::error_code ec;
+#if defined(__APPLE__)
+    std::filesystem::path dir = std::filesystem::weakly_canonical(app::DataDir() / diag::CaptureDir(), ec);
+#else
     std::filesystem::path dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir(), ec);
+#endif
     std::filesystem::create_directories(dir, ec);
     char name[64]; std::snprintf(name, sizeof(name), "front_%05llu.bmp", (unsigned long long)presents_);
     CapSaveColorAs(*front, dir / name);
@@ -2326,7 +2334,11 @@ void VulkanBackend::Present(const Surface& front) {
     } else if (g_capture.exchange(false) && !diag::CaptureDir().empty()) {
         std::error_code ec; auto t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         char stamp[32]; std::strftime(stamp, sizeof(stamp), "%H%M%S", std::localtime(&t));
+#if defined(__APPLE__)
+        capDir_ = std::filesystem::weakly_canonical(app::DataDir() / diag::CaptureDir() / stamp, ec);
+#else
         capDir_ = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+#endif
         std::filesystem::create_directories(capDir_, ec);
         cap_ = std::fopen((capDir_ / "frame.txt").string().c_str(), "w"); capI_ = capRt_ = 0;
     }

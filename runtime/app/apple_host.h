@@ -10,6 +10,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,23 @@ inline std::string Sysctl(const char* name) {
     if (sysctlbyname(name, s.data(), &size, nullptr, 0) != 0) return {};
     s.resize(std::char_traits<char>::length(s.c_str()));
     return s;
+}
+
+// Where the runtime writes (settings, logs, the hard disk, shader cache, captures). Inside an .app bundle
+// (the executable in <bundle>/Contents/MacOS) the bundle is signed and may be read-only, so writes go to
+// ~/Library/Application Support/<name> - the app's container under the sandbox, since HOME points there.
+// A bare executable (a build tree) keeps writing beside itself, as on Linux.
+inline std::filesystem::path DataDir(const std::filesystem::path& exe_dir, const wchar_t* name) {
+    namespace fs = std::filesystem;
+    if (exe_dir.filename() != "MacOS" || exe_dir.parent_path().filename() != "Contents") return exe_dir;
+    const char* home = std::getenv("HOME");
+    if (!home || !*home) return exe_dir;
+    std::string n;
+    for (const wchar_t* c = name; c && *c; c++) n += char(*c < 0x80 ? *c : '_');
+    fs::path dir = fs::path(home) / "Library" / "Application Support" / (n.empty() ? std::string("XbeRecomp") : n);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return ec ? exe_dir : dir;
 }
 
 }  // namespace apple

@@ -71,6 +71,10 @@ HdrStatus Hdr();
 void SetHdr(const HdrStatus&);
 
 std::filesystem::path ExeDir();
+#if defined(__APPLE__)
+// where the runtime writes: ExeDir() for a bare executable, Application Support inside an .app (main_sdl.cpp)
+std::filesystem::path DataDir();
+#endif
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
 // image (.iso), which it mounts as D:; false after telling the player what is missing
 struct GameFiles {

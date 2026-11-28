@@ -108,6 +108,10 @@ fs::path FindAssets() {
         if (!dir.has_parent_path() || dir.parent_path() == dir) break;
         dir = dir.parent_path();
     }
+#if defined(__APPLE__)
+    // an installed .app may also find the game in its Application Support folder
+    if (std::error_code ec; DataDir() != ExeDir() && fs::is_directory(DataDir() / "assets", ec)) return DataDir() / "assets";
+#endif
     return {};
 }
 
